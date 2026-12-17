@@ -108,6 +108,54 @@ pub async fn same_origin_guard(req: Request, next: Next) -> Response {
     }
 }
 
+/// Fail-closed read-only guard for `--exposure public-internet`: rejects any method other than
+/// `GET`, `HEAD`, or `OPTIONS` with `405 Method Not Allowed`.
+pub async fn public_readonly_guard(req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::METHOD_NOT_ALLOWED,
+            Json(json!({"error":{"code":"method_not_allowed","message":"public-internet exposure is strictly read-only"}})),
+        )
+            .into_response()
+    }
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Constant-time bearer-token authentication guard for sovereign private-mesh exposure.
+pub async fn bearer_auth_guard(
+    axum::extract::State(expected): axum::extract::State<std::sync::Arc<String>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ok = req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|presented| ct_eq(presented.as_bytes(), expected.as_bytes()));
+    if ok {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"code":"unauthorized","message":"valid bearer token required"}})),
+        )
+            .into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,4 +15,4 @@ mod server;
 #[cfg(feature = "ssr")]
 mod transfer;
 #[cfg(feature = "ssr")]
-pub use server::router;
+pub use server::{public_readonly_router, router};

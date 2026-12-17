@@ -35,6 +35,15 @@ impl From<rusqlite::Error> for Error {
         ) {
             return Self::Busy;
         }
+        if let rusqlite::Error::SqliteFailure(inner, Some(msg)) = &err
+            && inner.code == ErrorCode::ConstraintViolation
+            && msg.contains("visibility violation")
+        {
+            return Self::Invalid(msg.clone());
+        }
+        if matches!(err.sqlite_error_code(), Some(ErrorCode::ReadOnly)) {
+            return Self::Invalid("read-only database".into());
+        }
         eprintln!("Realms database error: {err}");
         Self::Internal
     }
@@ -42,6 +51,7 @@ impl From<rusqlite::Error> for Error {
 #[derive(Clone)]
 pub struct Database {
     path: Arc<PathBuf>,
+    readonly: bool,
     slots: Arc<Semaphore>,
     idle: Arc<Mutex<Vec<Connection>>>,
 }
@@ -57,7 +67,7 @@ impl Database {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         )?;
-        configure(&db)?;
+        configure(&db, false)?;
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(Error::Internal);
@@ -68,9 +78,22 @@ impl Database {
             0 => {
                 tx.execute_batch(include_str!("../migrations/001.sql"))?;
                 tx.execute_batch(include_str!("../migrations/002.sql"))?;
+                tx.execute_batch(include_str!("../migrations/003.sql"))?;
+                tx.execute_batch(include_str!("../migrations/004.sql"))?;
             }
-            1 => tx.execute_batch(include_str!("../migrations/002.sql"))?,
-            2 => (),
+            1 => {
+                tx.execute_batch(include_str!("../migrations/002.sql"))?;
+                tx.execute_batch(include_str!("../migrations/003.sql"))?;
+                tx.execute_batch(include_str!("../migrations/004.sql"))?;
+            }
+            2 => {
+                tx.execute_batch(include_str!("../migrations/003.sql"))?;
+                tx.execute_batch(include_str!("../migrations/004.sql"))?;
+            }
+            3 => {
+                tx.execute_batch(include_str!("../migrations/004.sql"))?;
+            }
+            4 => (),
             _ => {
                 return Err(Error::Invalid(format!(
                     "unsupported database version {version}"
@@ -80,13 +103,83 @@ impl Database {
         tx.commit()?;
         Ok(Self {
             path: Arc::new(path.into()),
+            readonly: false,
             slots: Arc::new(Semaphore::new(8)),
             idle: Arc::new(Mutex::new(vec![db])),
         })
     }
+
+    /// Open an existing database strictly read-only (`SQLITE_OPEN_READ_ONLY`).
+    /// Never creates files, never mutates WAL mode, and never runs migrations.
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() || path == Path::new(":memory:") {
+            return Err(Error::Invalid(
+                "a persistent database path is required".into(),
+            ));
+        }
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        configure(&db, true)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != 4 {
+            return Err(Error::Invalid(format!(
+                "public read-only database requires schema version 4 (found {version})"
+            )));
+        }
+        Ok(Self {
+            path: Arc::new(path.into()),
+            readonly: true,
+            slots: Arc::new(Semaphore::new(8)),
+            idle: Arc::new(Mutex::new(vec![db])),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        self.path.as_path()
+    }
+
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
+    }
     /// Explicitly load the demonstration fixtures; ordinary database opening never seeds.
     pub async fn seed_demo(&self) -> Result<()> {
         self.run(seed::seed).await
+    }
+
+    pub async fn search_assertions(
+        &self,
+        query: String,
+        kind: Option<EpistemicKind>,
+    ) -> Result<Vec<Assertion>> {
+        self.run(move |db| legacy::search_assertions(db, &query, kind))
+            .await
+    }
+
+    pub async fn record_promotion_receipt(
+        &self,
+        monograph_id: String,
+        edition_id: String,
+        mode: String,
+        commitment_sha256: String,
+        scrubbed_findings: usize,
+    ) -> Result<()> {
+        self.run(move |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO promotion_receipt(monograph_id,edition_id,mode,commitment_sha256,scrubbed_findings) VALUES (?1,?2,?3,?4,?5)",
+                rusqlite::params![
+                    monograph_id,
+                    edition_id,
+                    mode,
+                    commitment_sha256,
+                    scrubbed_findings as i64
+                ],
+            )?;
+            Ok(())
+        })
+        .await
     }
     pub(crate) async fn run<T: Send + 'static>(
         &self,
@@ -104,11 +197,13 @@ impl Database {
             let mut db = match idle {
                 Some(db) => db,
                 None => {
-                    let db = Connection::open_with_flags(
-                        pool.path.as_path(),
-                        OpenFlags::SQLITE_OPEN_READ_WRITE,
-                    )?;
-                    configure(&db)?;
+                    let flags = if pool.readonly {
+                        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    } else {
+                        OpenFlags::SQLITE_OPEN_READ_WRITE
+                    };
+                    let db = Connection::open_with_flags(pool.path.as_path(), flags)?;
+                    configure(&db, pool.readonly)?;
                     db
                 }
             };
@@ -122,16 +217,22 @@ impl Database {
         .map_err(|_| Error::Internal)?
     }
 }
-fn configure(db: &Connection) -> Result<()> {
+fn configure(db: &Connection, readonly: bool) -> Result<()> {
     screen::register_functions(db)?;
     db.busy_timeout(Duration::from_secs(3))?;
-    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+    if readonly {
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON;")?;
+    } else {
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+    }
     Ok(())
 }
 
+pub mod custody;
 pub mod legacy;
 pub mod screen;
 pub mod seed;
+pub use custody::CustodyStore;
 
 impl From<Error> for realms_app::Error {
     fn from(error: Error) -> Self {

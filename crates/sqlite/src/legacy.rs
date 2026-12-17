@@ -39,13 +39,35 @@ impl Resource {
     }
 }
 
+fn parse_vis(raw: String) -> rusqlite::Result<Visibility> {
+    Visibility::parse(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })
+}
+fn parse_kind(raw: Option<String>) -> rusqlite::Result<Option<EpistemicKind>> {
+    raw.map(|s| {
+        EpistemicKind::parse(&s).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            )
+        })
+    })
+    .transpose()
+}
+
 pub fn entity(db: &mut Connection, input: Entity) -> Result<Entity> {
     label(&input.label, "label", 512)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     Resource::Entity.fresh(&tx, &input.id)?;
     tx.execute(
-        "INSERT INTO entity VALUES (?,?)",
-        params![input.id, input.label],
+        "INSERT INTO entity(id,label,visibility) VALUES (?,?,?)",
+        params![input.id, input.label, input.visibility.as_str()],
     )?;
     tx.commit()?;
     Ok(input)
@@ -66,13 +88,14 @@ pub fn evidence(db: &mut Connection, input: EvidenceInput) -> Result<Evidence> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     Resource::Evidence.fresh(&tx, &input.id)?;
     tx.execute(
-        "INSERT INTO evidence VALUES (?,?,?,?,?)",
+        "INSERT INTO evidence(id,source_id,source_uri,content,sha256,visibility) VALUES (?,?,?,?,?,?)",
         params![
             input.id,
             input.source_id,
             input.source_uri,
             input.content,
-            digest
+            digest,
+            input.visibility.as_str()
         ],
     )?;
     let result = read_evidence(&tx, &input.id)?;
@@ -104,14 +127,16 @@ pub fn assertion(db: &mut Connection, input: Assertion) -> Result<Assertion> {
         Resource::Evidence.required(&tx, reference)?;
     }
     tx.execute(
-        "INSERT INTO assertion VALUES (?,?,?,?,?,?)",
+        "INSERT INTO assertion(id,subject,predicate,object,literal,author,visibility,epistemic_kind) VALUES (?,?,?,?,?,?,?,?)",
         params![
             input.id,
             input.subject,
             input.predicate,
             object,
             literal,
-            input.author
+            input.author,
+            input.visibility.as_str(),
+            input.epistemic_kind.map(EpistemicKind::as_str)
         ],
     )?;
     let mut insert = tx.prepare("INSERT INTO citation VALUES (?,?,?)")?;
@@ -127,31 +152,37 @@ pub fn monograph(db: &mut Connection, input: MonographInput) -> Result<Monograph
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     Resource::Monograph.fresh(&tx, &input.id)?;
     tx.execute(
-        "INSERT INTO monograph VALUES (?,?,NULL)",
-        params![input.id, input.title],
+        "INSERT INTO monograph(id,title,head,visibility) VALUES (?,?,NULL,?)",
+        params![input.id, input.title, input.visibility.as_str()],
     )?;
     tx.commit()?;
     Ok(Monograph {
         id: input.id,
         title: input.title,
         head: None,
+        visibility: input.visibility,
     })
 }
 pub fn read_entity(db: &Connection, key: &str) -> Result<Entity> {
     id(key)?;
-    db.query_row("SELECT label FROM entity WHERE id=?", [key], |r| {
-        Ok(Entity {
-            id: key.into(),
-            label: r.get(0)?,
-        })
-    })
+    db.query_row(
+        "SELECT label,visibility FROM entity WHERE id=?",
+        [key],
+        |r| {
+            Ok(Entity {
+                id: key.into(),
+                label: r.get(0)?,
+                visibility: parse_vis(r.get(1)?)?,
+            })
+        },
+    )
     .optional()?
     .ok_or_else(|| Error::Missing(key.into()))
 }
 pub fn read_evidence(db: &Connection, key: &str) -> Result<Evidence> {
     id(key)?;
     db.query_row(
-        "SELECT source_id,source_uri,content,sha256 FROM evidence WHERE id=?",
+        "SELECT source_id,source_uri,content,sha256,visibility FROM evidence WHERE id=?",
         [key],
         |r| {
             Ok(Evidence {
@@ -160,6 +191,7 @@ pub fn read_evidence(db: &Connection, key: &str) -> Result<Evidence> {
                 source_uri: r.get(1)?,
                 content: r.get(2)?,
                 sha256: r.get(3)?,
+                visibility: parse_vis(r.get(4)?)?,
             })
         },
     )
@@ -168,13 +200,18 @@ pub fn read_evidence(db: &Connection, key: &str) -> Result<Evidence> {
 }
 pub fn read_monograph(db: &Connection, key: &str) -> Result<Monograph> {
     id(key)?;
-    db.query_row("SELECT title,head FROM monograph WHERE id=?", [key], |r| {
-        Ok(Monograph {
-            id: key.into(),
-            title: r.get(0)?,
-            head: r.get(1)?,
-        })
-    })
+    db.query_row(
+        "SELECT title,head,visibility FROM monograph WHERE id=?",
+        [key],
+        |r| {
+            Ok(Monograph {
+                id: key.into(),
+                title: r.get(0)?,
+                head: r.get(1)?,
+                visibility: parse_vis(r.get(2)?)?,
+            })
+        },
+    )
     .optional()?
     .ok_or_else(|| Error::Missing(key.into()))
 }
@@ -182,7 +219,7 @@ pub fn read_assertion(db: &Connection, key: &str) -> Result<Assertion> {
     id(key)?;
     let mut claim = db
         .query_row(
-            "SELECT subject,predicate,object,literal,author FROM assertion WHERE id=?",
+            "SELECT subject,predicate,object,literal,author,visibility,epistemic_kind FROM assertion WHERE id=?",
             [key],
             |r| {
                 Ok(Assertion {
@@ -195,6 +232,8 @@ pub fn read_assertion(db: &Connection, key: &str) -> Result<Assertion> {
                     },
                     author: r.get(4)?,
                     evidence: Vec::new(),
+                    visibility: parse_vis(r.get(5)?)?,
+                    epistemic_kind: parse_kind(r.get(6)?)?,
                 })
             },
         )
@@ -208,12 +247,16 @@ pub fn read_assertion(db: &Connection, key: &str) -> Result<Assertion> {
     Ok(claim)
 }
 
-fn edition_row(db: &Connection, book: &str, key: &str) -> Result<Option<(Option<String>, String)>> {
+fn edition_row(
+    db: &Connection,
+    book: &str,
+    key: &str,
+) -> Result<Option<(Option<String>, String, Visibility)>> {
     Ok(db
         .query_row(
-            "SELECT parent,narrative FROM edition WHERE monograph_id=? AND id=?",
+            "SELECT parent,narrative,visibility FROM edition WHERE monograph_id=? AND id=?",
             [book, key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, parse_vis(r.get(2)?)?)),
         )
         .optional()?)
 }
@@ -228,7 +271,7 @@ fn selection(db: &Connection, book: &str, key: &str) -> Result<Vec<String>> {
 pub fn edition(db: &Connection, book: &str, key: &str) -> Result<Edition> {
     id(book)?;
     id(key)?;
-    let (parent, narrative) =
+    let (parent, narrative, visibility) =
         edition_row(db, book, key)?.ok_or_else(|| Error::Missing(key.into()))?;
     Ok(Edition {
         id: key.into(),
@@ -236,6 +279,7 @@ pub fn edition(db: &Connection, book: &str, key: &str) -> Result<Edition> {
         parent,
         narrative,
         assertions: selection(db, book, key)?,
+        visibility,
     })
 }
 pub fn publish(db: &mut Connection, book: &str, input: Publish) -> Result<(bool, Edition)> {
@@ -259,13 +303,14 @@ pub(crate) fn publish_in_tx(
         return Err(Error::Invalid("narrative exceeds 256 KiB".into()));
     }
     refs(&input.assertions, 4096)?;
-    if let Some((parent, narrative)) = edition_row(tx, book, &input.id)? {
+    if let Some((parent, narrative, visibility)) = edition_row(tx, book, &input.id)? {
         let existing = Edition {
             id: input.id.clone(),
             monograph_id: book.into(),
             parent,
             narrative,
             assertions: selection(tx, book, &input.id)?,
+            visibility,
         };
         return match decide_publish(Some(&existing), None, &input) {
             PublishDecision::Replay => Ok((false, existing)),
@@ -287,8 +332,14 @@ pub(crate) fn publish_in_tx(
         ));
     }
     tx.execute(
-        "INSERT INTO edition VALUES (?,?,?,?)",
-        params![book, input.id, head, input.narrative],
+        "INSERT INTO edition(monograph_id,id,parent,narrative,visibility) VALUES (?,?,?,?,?)",
+        params![
+            book,
+            input.id,
+            head,
+            input.narrative,
+            input.visibility.as_str()
+        ],
     )?;
     let mut insert = tx.prepare("INSERT INTO selection VALUES (?,?,?,?)")?;
     for (i, a) in input.assertions.iter().enumerate() {
@@ -394,7 +445,7 @@ pub fn edition_evidence(
         return Err(Error::Missing(edition_id));
     }
     let (selection_after, citation_after) = page.after.map_or((0, -1), |v| (v / 256, v % 256));
-    let mut stmt = db.prepare("SELECT s.ordinal,c.ordinal,s.assertion_id,e.id,e.source_id,e.source_uri,e.content,e.sha256 \
+    let mut stmt = db.prepare("SELECT s.ordinal,c.ordinal,s.assertion_id,e.id,e.source_id,e.source_uri,e.content,e.sha256,e.visibility \
         FROM selection s JOIN citation c ON c.assertion_id=s.assertion_id JOIN evidence e ON e.id=c.evidence_id \
         WHERE s.monograph_id=?1 AND s.edition_id=?2 AND s.ordinal>=?3 \
           AND (s.ordinal>?3 OR c.ordinal>?4) ORDER BY s.ordinal,c.ordinal LIMIT ?5")?;
@@ -433,6 +484,7 @@ pub fn edition_evidence(
                 source_uri: row.get(5)?,
                 content,
                 sha256: row.get(7)?,
+                visibility: parse_vis(row.get(8)?)?,
             },
         });
     }
@@ -440,4 +492,27 @@ pub fn edition_evidence(
         items,
         next_after: if more { last } else { None },
     })
+}
+
+/// Case-insensitive search across assertions by ID, subject, predicate, literal text, or epistemic kind.
+pub fn search_assertions(
+    db: &Connection,
+    query: &str,
+    kind: Option<EpistemicKind>,
+) -> Result<Vec<Assertion>> {
+    let kind_str = kind.map(EpistemicKind::as_str);
+    let mut stmt = db.prepare(
+        "SELECT id FROM assertion \
+         WHERE (?1 = '' OR instr(realms_lower(id || ' ' || subject || ' ' || predicate || ' ' || COALESCE(literal,'') || ' ' || COALESCE(object,'')), realms_lower(?1)) > 0) \
+           AND (?2 IS NULL OR epistemic_kind = ?2) \
+         ORDER BY id LIMIT 200",
+    )?;
+    let ids: Vec<String> = stmt
+        .query_map(params![query, kind_str], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::with_capacity(ids.len());
+    for key in ids {
+        out.push(read_assertion(db, &key)?);
+    }
+    Ok(out)
 }

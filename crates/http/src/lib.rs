@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-pub use origin::same_origin_guard;
+pub use origin::{bearer_auth_guard, public_readonly_guard, same_origin_guard};
 use realms_app::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
@@ -163,6 +163,57 @@ pub fn router(service: SharedService) -> Router {
         .route("/v1/imports/legacy", post(import_legacy))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(same_origin_guard))
+        .with_state(service)
+}
+
+/// Strictly read-only JSON router for `--exposure public-internet`.
+/// Omits all `POST`/`PUT`/`DELETE` mutation endpoints and private owner resources.
+pub fn public_readonly_router(service: SharedService) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/v1/entities/{id}", get(entity))
+        .route("/v1/evidence/{id}", get(evidence))
+        .route("/v1/assertions/{id}", get(assertion))
+        .route("/v1/monographs/{id}", get(monograph))
+        .route("/v1/monographs/{book}/editions", get(editions))
+        .route("/v1/monographs/{book}/editions/{edition}", get(edition))
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/evidence",
+            get(edition_evidence),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/atlas/{entity}",
+            get(atlas_edges),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/chapters",
+            get(chapters),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/chapters/{chapter}",
+            get(passage),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/chapters/{chapter}/comparisons",
+            get(passage_comparisons),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/chapters/{chapter}/related",
+            get(related_works),
+        )
+        .route(
+            "/v1/monographs/{book}/editions/{edition}/atlas",
+            get(atlas_view),
+        )
+        .route("/v1/library", get(library))
+        .route("/v1/comparisons", get(comparisons))
+        .route("/v1/comparisons/{id}", get(comparison))
+        .route("/v1/atlas/topics", get(atlas_topics))
+        .route("/v1/atlas/topics/{id}", get(atlas_topic))
+        .route("/v1/atlas/links", get(atlas_links))
+        .route("/v1/atlas/{id}/neighbors", get(atlas_neighbors))
+        .route("/v1/curators", get(curators))
+        .layer(middleware::from_fn(public_readonly_guard))
         .with_state(service)
 }
 async fn health(State(s): State<SharedService>) -> ApiResult<Json<serde_json::Value>> {
