@@ -1,6 +1,6 @@
 use realms_app::{
     Assertion, Entity, Error, EvidenceInput, EvidenceRequest, MonographInput, Publish, Service,
-    Value,
+    Value, Visibility,
 };
 use realms_sqlite::Database;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ fn evidence_pages_preserve_order_and_bound_content() {
         db.create_entity(Entity {
             id: "subject".into(),
             label: "Subject".into(),
+            visibility: Visibility::Private,
         })
         .await
         .unwrap();
@@ -32,6 +33,7 @@ fn evidence_pages_preserve_order_and_bound_content() {
                 source_id: "source".into(),
                 source_uri: None,
                 content: "x".repeat(700_000),
+                visibility: Visibility::Private,
             })
             .await
             .unwrap();
@@ -43,12 +45,15 @@ fn evidence_pages_preserve_order_and_bound_content() {
             value: Value::Text("text".into()),
             author: "author".into(),
             evidence: vec!["b".into(), "a".into()],
+            visibility: Visibility::Private,
+            epistemic_kind: None,
         })
         .await
         .unwrap();
         db.create_monograph(MonographInput {
             id: "book".into(),
             title: "Book".into(),
+            visibility: Visibility::Private,
         })
         .await
         .unwrap();
@@ -59,6 +64,7 @@ fn evidence_pages_preserve_order_and_bound_content() {
                 expected_head: None,
                 narrative: String::new(),
                 assertions: vec!["claim".into()],
+                visibility: Visibility::Private,
             },
         )
         .await
