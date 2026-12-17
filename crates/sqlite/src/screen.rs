@@ -57,13 +57,22 @@ fn subjects(db: &Connection, book: &str) -> Result<Vec<String>> {
     Ok(q.query_map([book], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
+fn parse_vis(raw: String) -> rusqlite::Result<Visibility> {
+    Visibility::parse(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })
+}
 pub fn library(
     db: &Connection,
     filter: LibraryFilter,
     p: ListRequest,
 ) -> Result<List<LibraryItem>> {
     page(&p)?;
-    let mut q = db.prepare("SELECT m.id,m.title,COALESCE(s.subtitle,''),COALESCE(s.curator,''),COALESCE(s.kind,''),COALESCE(s.color,''),COALESCE(s.ink,''),COALESCE(s.cover,0),m.head FROM monograph m LEFT JOIN screen_monograph s ON s.monograph_id=m.id WHERE m.id>?1 AND (?2 IS NULL OR instr(realms_lower(m.title || ' ' || COALESCE(s.subtitle,'') || ' ' || COALESCE(s.kind,'') || ' ' || COALESCE((SELECT name FROM screen_curator WHERE id=s.curator),'')),realms_lower(?2))>0 OR EXISTS(SELECT 1 FROM screen_monograph_subject ms JOIN screen_subject subject ON subject.id=ms.subject_id WHERE ms.monograph_id=m.id AND instr(realms_lower(subject.name),realms_lower(?2))>0)) AND (?3 IS NULL OR s.curator=?3) AND (?4 IS NULL OR EXISTS(SELECT 1 FROM screen_monograph_subject ms WHERE ms.monograph_id=m.id AND ms.subject_id=?4)) AND (?5 IS NULL OR s.kind=?5) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM owner_bookmark b WHERE b.monograph_id=m.id)=?6) ORDER BY m.id LIMIT ?7")?;
+    let mut q = db.prepare("SELECT m.id,m.title,COALESCE(s.subtitle,''),COALESCE(s.curator,''),COALESCE(s.kind,''),COALESCE(s.color,''),COALESCE(s.ink,''),COALESCE(s.cover,0),m.head,m.visibility FROM monograph m LEFT JOIN screen_monograph s ON s.monograph_id=m.id WHERE m.id>?1 AND (?2 IS NULL OR instr(realms_lower(m.title || ' ' || COALESCE(s.subtitle,'') || ' ' || COALESCE(s.kind,'') || ' ' || COALESCE((SELECT name FROM screen_curator WHERE id=s.curator),'')),realms_lower(?2))>0 OR EXISTS(SELECT 1 FROM screen_monograph_subject ms JOIN screen_subject subject ON subject.id=ms.subject_id WHERE ms.monograph_id=m.id AND instr(realms_lower(subject.name),realms_lower(?2))>0)) AND (?3 IS NULL OR s.curator=?3) AND (?4 IS NULL OR EXISTS(SELECT 1 FROM screen_monograph_subject ms WHERE ms.monograph_id=m.id AND ms.subject_id=?4)) AND (?5 IS NULL OR s.kind=?5) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM owner_bookmark b WHERE b.monograph_id=m.id)=?6) ORDER BY m.id LIMIT ?7")?;
     let rows = q
         .query_map(
             params![
@@ -87,6 +96,7 @@ pub fn library(
                     cover: r.get(7)?,
                     head: r.get(8)?,
                     subjects: vec![],
+                    visibility: parse_vis(r.get(9)?)?,
                 })
             },
         )?
@@ -501,7 +511,7 @@ pub fn related_works(db: &Connection, r: PassageRef, p: ListRequest) -> Result<L
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut xs = vec![];
     for key in keys {
-        let mut item=db.query_row("SELECT m.id,m.title,COALESCE(s.subtitle,''),COALESCE(s.curator,''),COALESCE(s.kind,''),COALESCE(s.color,''),COALESCE(s.ink,''),COALESCE(s.cover,0),m.head FROM monograph m LEFT JOIN screen_monograph s ON s.monograph_id=m.id WHERE m.id=?",[&key],|r|Ok(LibraryItem{id:r.get(0)?,title:r.get(1)?,subtitle:r.get(2)?,curator_id:r.get(3)?,kind:r.get(4)?,color:r.get(5)?,ink:r.get(6)?,cover:r.get(7)?,head:r.get(8)?,subjects:vec![]}))?;
+        let mut item=db.query_row("SELECT m.id,m.title,COALESCE(s.subtitle,''),COALESCE(s.curator,''),COALESCE(s.kind,''),COALESCE(s.color,''),COALESCE(s.ink,''),COALESCE(s.cover,0),m.head,m.visibility FROM monograph m LEFT JOIN screen_monograph s ON s.monograph_id=m.id WHERE m.id=?",[&key],|r|Ok(LibraryItem{id:r.get(0)?,title:r.get(1)?,subtitle:r.get(2)?,curator_id:r.get(3)?,kind:r.get(4)?,color:r.get(5)?,ink:r.get(6)?,cover:r.get(7)?,head:r.get(8)?,subjects:vec![],visibility:parse_vis(r.get(9)?)?}))?;
         item.subjects = subjects(db, &key)?;
         xs.push((key, item));
     }
@@ -1022,10 +1032,20 @@ mod tests {
             .unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
             .unwrap();
-        db.execute("INSERT INTO monograph VALUES('book','Book',NULL)", [])
+        db.execute_batch(include_str!("../migrations/003.sql"))
             .unwrap();
-        db.execute("INSERT INTO edition VALUES('book','3',NULL,'old')", [])
+        db.execute_batch(include_str!("../migrations/004.sql"))
             .unwrap();
+        db.execute(
+            "INSERT INTO monograph(id,title,head) VALUES('book','Book',NULL)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO edition(monograph_id,id,parent,narrative) VALUES('book','3',NULL,'old')",
+            [],
+        )
+        .unwrap();
         let d = Draft {
             id: "same".into(),
             title: "Same".into(),
@@ -1190,6 +1210,10 @@ mod tests {
             .unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
             .unwrap();
+        db.execute_batch(include_str!("../migrations/003.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/004.sql"))
+            .unwrap();
         save_draft(
             &mut db,
             Draft {
@@ -1209,6 +1233,7 @@ mod tests {
                 expected_head: None,
                 narrative: "Text".into(),
                 assertions: vec!["missing".into()],
+                visibility: Visibility::Private,
             },
             chapters: vec![Chapter {
                 title: "Start".into(),
@@ -1254,7 +1279,11 @@ mod tests {
             .unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
             .unwrap();
-        db.execute_batch("INSERT INTO monograph VALUES('book','Title',NULL); INSERT INTO screen_curator VALUES('c','A Curator',''); INSERT INTO screen_monograph VALUES('book','','c','Research','','',0); INSERT INTO screen_subject VALUES('topic','100%_Useful Éclair',1,2,3,'',''); INSERT INTO screen_monograph_subject VALUES('book','topic',0);").unwrap();
+        db.execute_batch(include_str!("../migrations/003.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/004.sql"))
+            .unwrap();
+        db.execute_batch("INSERT INTO monograph(id,title,head) VALUES('book','Title',NULL); INSERT INTO screen_curator VALUES('c','A Curator',''); INSERT INTO screen_monograph VALUES('book','','c','Research','','',0); INSERT INTO screen_subject VALUES('topic','100%_Useful Éclair',1,2,3,'',''); INSERT INTO screen_monograph_subject VALUES('book','topic',0);").unwrap();
         for query in ["CURATOR", "RESEARCH", "100%_u", "éCLair"] {
             let items = library(
                 &db,
@@ -1292,6 +1321,10 @@ mod tests {
             .unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
             .unwrap();
+        db.execute_batch(include_str!("../migrations/003.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/004.sql"))
+            .unwrap();
         db.execute_batch("INSERT INTO screen_subject VALUES('a','A',1,2,3,'',''); INSERT INTO screen_subject VALUES('b','B',1,2,3,'','');").unwrap();
         let mut d = Draft {
             id: "draft".into(),
@@ -1309,6 +1342,7 @@ mod tests {
                 expected_head: None,
                 narrative: "Text".into(),
                 assertions: vec![],
+                visibility: Visibility::Private,
             },
             chapters: vec![Chapter {
                 title: "Start".into(),
@@ -1353,6 +1387,10 @@ mod tests {
         db.execute_batch(include_str!("../migrations/001.sql"))
             .unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/003.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/004.sql"))
             .unwrap();
         db.execute_batch("INSERT INTO screen_subject VALUES('a','A',1,2,3,'',''),('b','B',1,2,3,'',''),('c','C',1,2,3,'',''),('d','D',1,2,3,'',''); INSERT INTO screen_subject_link VALUES('a','b'),('a','c'),('b','c');").unwrap();
         let mut cursor = None;
@@ -1400,7 +1438,11 @@ mod tests {
         db.execute_batch("INSERT INTO entity VALUES('a','A'),('b','B'),('c','C'),('d','D'); INSERT INTO assertion VALUES('old','a','rel','b',NULL,'author'),('new','b','rel','c',NULL,'author'),('unselected','c','rel','d',NULL,'author'); INSERT INTO monograph VALUES('book','Book',NULL); INSERT INTO edition VALUES('book','one',NULL,'one'); INSERT INTO selection VALUES('book','one',0,'old');").unwrap();
         db.execute_batch(include_str!("../migrations/002.sql"))
             .unwrap();
-        db.execute_batch("INSERT INTO screen_subject VALUES('a','Curated A',1,2,3,'',''); INSERT INTO screen_subject VALUES('b','Curated B',1,2,3,'',''); INSERT INTO screen_subject_link VALUES('a','b'); INSERT INTO edition VALUES('book','two','one','two'); INSERT INTO selection VALUES('book','two',0,'new');").unwrap();
+        db.execute_batch(include_str!("../migrations/003.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/004.sql"))
+            .unwrap();
+        db.execute_batch("INSERT INTO screen_subject VALUES('a','Curated A',1,2,3,'',''); INSERT INTO screen_subject VALUES('b','Curated B',1,2,3,'',''); INSERT INTO screen_subject_link VALUES('a','b'); INSERT INTO edition(monograph_id,id,parent,narrative) VALUES('book','two','one','two'); INSERT INTO selection VALUES('book','two',0,'new');").unwrap();
         let mut cursor = None;
         let mut pairs = vec![];
         let mut all_nodes = vec![];

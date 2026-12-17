@@ -1,12 +1,19 @@
 //! Transport-independent domain contracts for Realms.
+pub mod visibility;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+pub use visibility::{
+    EpistemicKind, ExposureMode, PromoteMode, Visibility, is_private_mesh_ip,
+    validate_sovereign_bind,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +22,8 @@ pub struct EvidenceInput {
     pub source_id: String,
     pub source_uri: Option<String>,
     pub content: String,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +33,8 @@ pub struct Evidence {
     pub source_uri: Option<String>,
     pub content: String,
     pub sha256: String,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -45,12 +56,18 @@ pub struct Assertion {
     pub value: Value,
     pub author: String,
     pub evidence: Vec<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epistemic_kind: Option<EpistemicKind>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonographInput {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +75,8 @@ pub struct Monograph {
     pub id: String,
     pub title: String,
     pub head: Option<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +86,8 @@ pub struct Publish {
     pub expected_head: Option<String>,
     pub narrative: String,
     pub assertions: Vec<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
@@ -75,6 +96,8 @@ pub struct Edition {
     pub parent: Option<String>,
     pub narrative: String,
     pub assertions: Vec<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -147,6 +170,7 @@ pub fn decide_publish(
             && edition.parent == input.expected_head
             && edition.narrative == input.narrative
             && edition.assertions == input.assertions
+            && edition.visibility == input.visibility
         {
             PublishDecision::Replay
         } else {
@@ -283,6 +307,8 @@ pub struct LibraryItem {
     pub cover: u32,
     pub subjects: Vec<String>,
     pub head: Option<String>,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LibraryFilter {
@@ -440,6 +466,7 @@ mod tests {
             expected_head: None,
             narrative: "text".into(),
             assertions: vec!["a".into(), "b".into()],
+            visibility: Visibility::Private,
         }
     }
     fn snapshot(input: &Publish) -> Edition {
@@ -449,6 +476,7 @@ mod tests {
             parent: input.expected_head.clone(),
             narrative: input.narrative.clone(),
             assertions: input.assertions.clone(),
+            visibility: input.visibility,
         }
     }
     #[test]

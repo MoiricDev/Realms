@@ -71,6 +71,41 @@ pub fn router(service: Arc<dyn Service>, options: LeptosOptions) -> Router {
         })
         .merge(crate::transfer::router(service))
 }
+
+/// Strictly read-only browser routes for `--exposure public-internet`.
+/// Omits `/studio`, `/transfer`, and all `/actions/*` mutation endpoints.
+pub fn public_readonly_router(service: Arc<dyn Service>, options: LeptosOptions) -> Router {
+    let stylesheet = if std::path::Path::new(&*options.site_root)
+        .join(&*options.site_pkg_dir)
+        .join("realms.css")
+        .is_file()
+    {
+        "/pkg/realms.css"
+    } else {
+        "/style/app.css"
+    };
+    Router::new()
+        .route("/", get(library))
+        .route("/library", get(library))
+        .route("/read/{book}", get(reader))
+        .route("/archive", get(archive))
+        .route("/curators", get(curators))
+        .route("/atlas", get(atlas))
+        .route(
+            "/style/app.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("../style/app.css"),
+                )
+            }),
+        )
+        .with_state(WebState {
+            service,
+            options,
+            stylesheet,
+        })
+}
 fn page_request() -> ListRequest {
     ListRequest {
         after: None,
@@ -177,7 +212,7 @@ async fn library_inner(s: WebState, q: LibraryQuery) -> WebResult {
     let body=view! { <header class="page-heading"><div><h1>"The library"</h1><p class="muted mt-2">"A universe of knowledge. Many perspectives."</p></div><a class="btn btn-primary" href="/studio">"New monograph"</a></header>
       {resume.map(|r| view! { <section class="resume-panel"><div><p class="eyebrow">"Continue reading"</p><p>{r.monograph_id.clone()}</p></div><a class="btn" href=format!("/read/{}?edition={}&chapter={}",r.monograph_id,r.edition_id,r.chapter)>"Resume reading"</a></section> })}
       <form class="library-tools" method="get" action="/library"><label class="search-box">"Search "<input type="search" name="q" value=query.clone() placeholder="Search titles, subjects, or curators"/></label><label>"Category "<select name="kind">{["All","Engineering","Research","Science","Bookmarked"].into_iter().map(|x| view!{<option selected=kind==x>{x}</option>}).collect_view()}</select></label><button class="btn" type="submit">"Search"</button></form>
-      <section><div class="section-line"><h2>"Monographs"</h2><span class="muted text-sm">{format!("{} works",list.items.len())}</span></div><div class="book-grid">{list.items.into_iter().map(|b| view!{<article class="book-card"><a href=format!("/read/{}",b.id)><div class="book-cover" style=format!("background:{};color:{}",b.color,b.ink)><div inner_html=crate::art::cover(b.cover as u8)></div></div><div class="book-meta"><span class="eyebrow">{b.kind}</span><h3>{b.title}</h3><p class="muted">{b.subtitle}</p><p class="byline">{curator_names.get(&b.curator_id).cloned().unwrap_or(b.curator_id)}</p></div></a></article>}).collect_view()}</div>{list.next_after.map(|a|view!{<form method="get" action="/library"><input type="hidden" name="after" value=a/><input type="hidden" name="q" value=query/><input type="hidden" name="kind" value=kind/><input type="hidden" name="curator_id" value=curator/><button class="btn">"More works"</button></form>})}</section> }.to_html();
+      <section><div class="section-line"><h2>"Monographs"</h2><span class="muted text-sm">{format!("{} works",list.items.len())}</span></div><div class="book-grid">{list.items.into_iter().map(|b| view!{<article class="book-card"><a href=format!("/read/{}",b.id)><div class="book-cover" style=format!("background:{};color:{}",b.color,b.ink)><div inner_html=crate::art::cover(b.cover as u8)></div></div><div class="book-meta"><span class="eyebrow">{b.kind}</span><span class=format!("badge badge-{}", b.visibility.as_str())>{b.visibility.badge()}</span><h3>{b.title}</h3><p class="muted">{b.subtitle}</p><p class="byline">{curator_names.get(&b.curator_id).cloned().unwrap_or(b.curator_id)}</p></div></a></article>}).collect_view()}</div>{list.next_after.map(|a|view!{<form method="get" action="/library"><input type="hidden" name="after" value=a/><input type="hidden" name="q" value=query/><input type="hidden" name="kind" value=kind/><input type="hidden" name="curator_id" value=curator/><button class="btn">"More works"</button></form>})}</section> }.to_html();
     Ok(shell(&s, prefs, "Library", body, None))
 }
 #[derive(Default, Deserialize)]
@@ -276,7 +311,7 @@ async fn reader_inner(s: WebState, book: String, q: ReaderQuery) -> WebResult {
     let return_to = format!("/read/{book}?edition={edition}&chapter={chapter}");
     let page_title = format!("{} · {}", m.title, current.title);
     let body=view!{<div class="reader-top"><a class="btn" href="/library">"Library"</a><form action="/actions/bookmark" method="post"><input type="hidden" name="book" value=book.clone()/><input type="hidden" name="saved" value=if bookmarked {"false"} else {"true"}/><input type="hidden" name="return_to" value=return_to.clone()/><button class="btn">{if bookmarked {"Bookmarked"} else {"Bookmark"}}</button></form><form action="/actions/resume" method="post"><input type="hidden" name="book" value=book.clone()/><input type="hidden" name="edition" value=edition.clone()/><input type="hidden" name="chapter" value=chapter.to_string()/><button class="btn">"Save reading position"</button></form><a class="btn" href="/archive">{format!("Edition {edition}")}</a><a class="btn" href=format!("/atlas?book={book}&edition={edition}")>"View in atlas"</a></div>
- <section class="reader-hero"><div><p class="eyebrow">"Monograph"</p><h1>{m.title}</h1><p class="muted">{format!("Edition {edition}")}</p></div></section><div class="reader-grid"><aside class="toc" aria-label="Reading controls"><p class="eyebrow">"Contents"</p>{chapters.into_iter().map(|c|view!{<a class="toc-item" aria-current=(c.ordinal==chapter).then_some("location") href=format!("/read/{book}?edition={edition}&chapter={}&lens={lens}",c.ordinal)>{format!("{} {}",c.ordinal+1,c.chapter.title)}</a>}).collect_view()}
+ <section class="reader-hero"><div><p class="eyebrow">"Monograph"</p><span class=format!("badge badge-{}", m.visibility.as_str())>{m.visibility.badge()}</span><h1>{m.title}</h1><p class="muted">{format!("Edition {edition}")}</p></div></section><div class="reader-grid"><aside class="toc" aria-label="Reading controls"><p class="eyebrow">"Contents"</p>{chapters.into_iter().map(|c|view!{<a class="toc-item" aria-current=(c.ordinal==chapter).then_some("location") href=format!("/read/{book}?edition={edition}&chapter={}&lens={lens}",c.ordinal)>{format!("{} {}",c.ordinal+1,c.chapter.title)}</a>}).collect_view()}
  <p class="eyebrow mt-6">"Reading lens"</p><div class="lens-list">{["editorial","semantic","evidence","minimal"].into_iter().map(|l|view!{<a class="chip" href=format!("/read/{book}?edition={edition}&chapter={chapter}&lens={l}") aria-current=(lens==l).then_some("true")>{l}</a>}).collect_view()}</div></aside>
  <article class="reading-paper" data-testid="reader"><p class="eyebrow">{format!("Chapter {}",chapter+1)}</p><h2>{current.title}</h2><div class="prose-copy">{current.body.into_iter().map(|p|view!{<p>{p}</p>}).collect_view()}</div>
  {evidence_page.map(|page|view!{<section class="transclusion"><h3>"Evidence"</h3>{page.items.into_iter().map(|item| { let e=item.evidence; view!{<p>{e.content} " " {e.source_uri.filter(|uri|uri.starts_with("https://") || uri.starts_with("http://")).map(|uri|view!{<a href=uri>"Source"</a>})}</p>} }).collect_view()}{page.next_after.map(|after|view!{<a href=format!("/read/{book}?edition={edition}&chapter={chapter}&lens=evidence&evidence_after={after}")>"More evidence"</a>})}</section>})}{(lens=="semantic").then(||view!{<section class="transclusion"><h3>"Related works"</h3>{related.into_iter().map(|r|view!{<p><a href=format!("/read/{}",r.id)>{r.title}</a></p>}).collect_view()}</section>})}
@@ -570,6 +605,7 @@ async fn publish(State(s): State<WebState>, Form(f): Form<DraftForm>) -> Respons
                 expected_head: f.expected_head.filter(|s| !s.is_empty()),
                 narrative: d.summary.clone(),
                 assertions: Vec::new(),
+                visibility: Visibility::Private,
             },
             chapters: vec![Chapter {
                 title: d.title,
