@@ -104,4 +104,101 @@ theorem strict_cursor_returns_exact_suffix (consumed remaining : List Nat) (curs
 #print axioms earlier_edition_remains_readable
 #print axioms strict_cursor_returns_exact_suffix
 
+/-- Split-custody visibility lattice: Private is the default; Public is explicitly promoted. -/
+inductive Visibility where
+  | priv
+  | pub
+  deriving DecidableEq, Repr
+
+/-- A record of visibility `u` may cite a target of visibility `v` iff Public never cites Private. -/
+def canCite (source target : Visibility) : Bool :=
+  match source, target with
+  | .priv, _ => true
+  | .pub, .pub => true
+  | .pub, .priv => false
+
+structure AssertionVis where
+  vis : Visibility
+  subjectVis : Visibility
+  objectVis : Option Visibility
+  evidenceVis : List Visibility
+  deriving DecidableEq, Repr
+
+/-- An assertion respects the visibility lattice iff all referenced entities and evidence are citable. -/
+def assertionVisAdmissible (a : AssertionVis) : Bool :=
+  canCite a.vis a.subjectVis &&
+  (match a.objectVis with | some v => canCite a.vis v | none => true) &&
+  a.evidenceVis.all (canCite a.vis)
+
+/-- An edition respects the visibility lattice iff every selected assertion is itself admissible
+    and citable by the edition's visibility. -/
+def editionVisAdmissible (edVis : Visibility) (selected : List AssertionVis) : Bool :=
+  selected.all (fun a => canCite edVis a.vis && assertionVisAdmissible a)
+
+/-- Publish with split-custody visibility enforcement: any inadmissible reference or
+    Public -> Private citation yields `.invalid` and leaves the ledger unchanged. -/
+def publishWithVisibility (ledger : Ledger) (request : PublishRequest) (edVis : Visibility)
+    (selected : List AssertionVis) (refsValid : Bool) : Decision × Ledger :=
+  publish ledger request (refsValid && editionVisAdmissible edVis selected)
+
+theorem public_citing_private_assertion_is_invalid (ledger : Ledger) (request : PublishRequest)
+    (selected : List AssertionVis) (privA : AssertionVis)
+    (fresh : lookup ledger.editions request.id = none)
+    (parent : ledger.head = request.parent)
+    (hMem : privA ∈ selected) (hPriv : privA.vis = .priv) (refsValid : Bool) :
+    publishWithVisibility ledger request .pub selected refsValid = (.invalid, ledger) := by
+  have hNotAll : editionVisAdmissible .pub selected = false := by
+    unfold editionVisAdmissible
+    rw [List.all_eq_false]
+    exact ⟨privA, hMem, by simp [canCite, hPriv]⟩
+  simp [publishWithVisibility, publish, fresh, parent, hNotAll]
+
+theorem public_assertion_citing_private_entity_inadmissible (a : AssertionVis)
+    (hPub : a.vis = .pub) (hSubPriv : a.subjectVis = .priv) :
+    assertionVisAdmissible a = false := by
+  simp [assertionVisAdmissible, canCite, hPub, hSubPriv]
+
+theorem public_assertion_citing_private_evidence_inadmissible (a : AssertionVis)
+    (hPub : a.vis = .pub) (hEvPriv : Visibility.priv ∈ a.evidenceVis) :
+    assertionVisAdmissible a = false := by
+  have hAllFalse : a.evidenceVis.all (canCite a.vis) = false := by
+    rw [List.all_eq_false]
+    exact ⟨.priv, hEvPriv, by simp [canCite, hPub]⟩
+  simp [assertionVisAdmissible, hAllFalse]
+
+theorem private_edition_may_cite_mixed (ledger : Ledger) (request : PublishRequest)
+    (selected : List AssertionVis)
+    (fresh : lookup ledger.editions request.id = none)
+    (parent : ledger.head = request.parent)
+    (hEach : ∀ a ∈ selected, assertionVisAdmissible a = true) :
+    publishWithVisibility ledger request .priv selected true =
+      (.published, ⟨some request.id, ledger.editions ++ [request]⟩) := by
+  have hAll : editionVisAdmissible .priv selected = true := by
+    unfold editionVisAdmissible
+    rw [List.all_eq_true]
+    intro a ha
+    simp [canCite, hEach a ha]
+  simp [publishWithVisibility, publish, fresh, parent, hAll]
+
+theorem public_edition_with_public_closure_publishes (ledger : Ledger) (request : PublishRequest)
+    (selected : List AssertionVis)
+    (fresh : lookup ledger.editions request.id = none)
+    (parent : ledger.head = request.parent)
+    (hAllPub : ∀ a ∈ selected, a.vis = .pub ∧ assertionVisAdmissible a = true) :
+    publishWithVisibility ledger request .pub selected true =
+      (.published, ⟨some request.id, ledger.editions ++ [request]⟩) := by
+  have hAll : editionVisAdmissible .pub selected = true := by
+    unfold editionVisAdmissible
+    rw [List.all_eq_true]
+    intro a ha
+    rcases hAllPub a ha with ⟨hvis, hadm⟩
+    simp [canCite, hvis, hadm]
+  simp [publishWithVisibility, publish, fresh, parent, hAll]
+
+#print axioms public_citing_private_assertion_is_invalid
+#print axioms public_assertion_citing_private_entity_inadmissible
+#print axioms public_assertion_citing_private_evidence_inadmissible
+#print axioms private_edition_may_cite_mixed
+#print axioms public_edition_with_public_closure_publishes
+
 end Realms

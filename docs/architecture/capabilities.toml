@@ -1,0 +1,59 @@
+# Realms Capability Registry (1:1 with `realms capabilities --format json`)
+#
+# Every capability names a single owning crate/module, its CLI surface,
+# and the split-custody invariants it enforces.
+
+schema_version = 1
+service = "MoiricDev/Realms"
+ontology = "The Moiric Loom"
+backup_vault_engine = "MoiricDev/Hephaestus (LTX1 SQLite WAL replication + FastCDC+BLAKE3 CAS)"
+private_canon_repo = "MoiricDev/moiric-canon-vault"
+
+[[capability]]
+id = "visibility-lattice"
+owner = "realms-core::visibility"
+cli = "realms capabilities --format json"
+exposure = ["sovereign", "public-internet"]
+summary = "Formal and transactional split-custody visibility lattice (Private default, Public explicitly promoted; Public -> Private citations inadmissible)."
+
+[[capability]]
+id = "dual-db-airgap"
+owner = "realms-sqlite::custody"
+cli = "realms-service --exposure <sovereign|public-internet>"
+exposure = ["sovereign", "public-internet"]
+summary = "Physical dual-database custody: sovereign opens private.sqlite3 + public.sqlite3 (0700 vault); public-internet opens only public.sqlite3 SQLITE_OPEN_READONLY with 0 FDs to private.sqlite3 and fail-closed mutation rejection."
+
+[[capability]]
+id = "experiment-ledger"
+owner = "realms-service::cli::experiment"
+cli = "realms experiment {preregister,record-receipt,confront}"
+exposure = ["sovereign"]
+summary = "Structured experiment preregistration, SHA-256 receipt ingestion, and hypothesis confrontation backed by immutable Evidence and Assertion records."
+
+[[capability]]
+id = "epistemic-claims"
+owner = "realms-service::cli::claim"
+cli = "realms claim {assert,falsify,search,trace}"
+exposure = ["sovereign", "public-internet"]
+summary = "Typed epistemic assertions (ConfirmedLaw, FalsifiedHypothesis, HardwareConstraint, ExternalSynthesis) with citation trace and full-text search."
+
+[[capability]]
+id = "monograph-editions"
+owner = "realms-service::cli::monograph"
+cli = "realms monograph {compose,publish-edition}"
+exposure = ["sovereign"]
+summary = "Linear versioned Monograph composition and atomic edition publication with strict replay/conflict semantics."
+
+[[capability]]
+id = "promotion-scrubber"
+owner = "realms-service::cli::promote"
+cli = "realms promote --monograph <id> --edition <ed> [--mode full|commitment-only] [--dry-run|--confirm]"
+exposure = ["sovereign"]
+summary = "Transitive-closure verifier and secret/local-path/private-repo scrubber copying clean subgraphs (full) or SHA-256 commitment envelopes (commitment-only) into public.sqlite3."
+
+[[capability]]
+id = "vault-snapshot-export"
+owner = "realms-service::cli::vault"
+cli = "realms vault export --out <dir>"
+exposure = ["sovereign"]
+summary = "Deterministic scrubbed JSONL + SHA-256 replay manifest export for MoiricDev/moiric-canon-vault and MoiricDev/Hephaestus LTX1 SQLite WAL replication."

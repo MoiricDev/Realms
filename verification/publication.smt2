@@ -105,3 +105,82 @@
 (assert (>= ordinal cursor))
 (check-sat)
 (pop)
+
+; Split-custody visibility lattice: Private (default) may cite Private U Public;
+; any Public assertion or edition citing a Private entity, assertion, or evidence is inadmissible.
+(declare-datatypes () ((Visibility priv pub)))
+
+(define-fun can_cite ((src Visibility) (dst Visibility)) Bool
+  (or (= src priv) (= dst pub)))
+
+(define-fun assertion_vis_admissible
+  ((a_vis Visibility) (subj_vis Visibility) (obj_vis Visibility) (ev_vis Visibility)) Bool
+  (and (can_cite a_vis subj_vis)
+       (can_cite a_vis obj_vis)
+       (can_cite a_vis ev_vis)))
+
+(define-fun edition_vis_admissible
+  ((ed_vis Visibility) (a_vis Visibility) (subj_vis Visibility) (obj_vis Visibility) (ev_vis Visibility)) Bool
+  (and (can_cite ed_vis a_vis)
+       (assertion_vis_admissible a_vis subj_vis obj_vis ev_vis)))
+
+(declare-const ed_vis Visibility)
+(declare-const a_vis Visibility)
+(declare-const subj_vis Visibility)
+(declare-const obj_vis Visibility)
+(declare-const ev_vis Visibility)
+
+(echo "Public edition citing a Private assertion cannot publish")
+(push)
+(assert (= (select history key) absent))
+(assert (= head expected))
+(assert (= ed_vis pub))
+(assert (= a_vis priv))
+(assert (= (decide_publish (select history key) head expected body
+             (edition_vis_admissible ed_vis a_vis subj_vis obj_vis ev_vis))
+           published))
+(check-sat)
+(pop)
+
+(echo "Public edition citing a Public assertion backed by Private entity or evidence cannot publish")
+(push)
+(assert (= (select history key) absent))
+(assert (= head expected))
+(assert (= ed_vis pub))
+(assert (= a_vis pub))
+(assert (or (= subj_vis priv) (= obj_vis priv) (= ev_vis priv)))
+(assert (= (decide_publish (select history key) head expected body
+             (edition_vis_admissible ed_vis a_vis subj_vis obj_vis ev_vis))
+           published))
+(check-sat)
+(pop)
+
+(echo "Private edition citing mixed Private and Public records can publish")
+(push)
+(assert (= (select history key) absent))
+(assert (= head expected))
+(assert (= ed_vis priv))
+(assert (= a_vis priv))
+(assert (= subj_vis pub))
+(assert (= obj_vis priv))
+(assert (= ev_vis pub))
+(assert (= (decide_publish (select history key) head expected body
+             (edition_vis_admissible ed_vis a_vis subj_vis obj_vis ev_vis))
+           published))
+(check-sat)
+(pop)
+
+(echo "Public edition citing strictly Public closure can publish")
+(push)
+(assert (= (select history key) absent))
+(assert (= head expected))
+(assert (= ed_vis pub))
+(assert (= a_vis pub))
+(assert (= subj_vis pub))
+(assert (= obj_vis pub))
+(assert (= ev_vis pub))
+(assert (= (decide_publish (select history key) head expected body
+             (edition_vis_admissible ed_vis a_vis subj_vis obj_vis ev_vis))
+           published))
+(check-sat)
+(pop)

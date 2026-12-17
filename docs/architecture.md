@@ -49,3 +49,19 @@ The browser prototype stored data under its own origin. The [legacy export page]
 SQLite stores ordered selections, citations, and graph edges under explicit keys. The HTTP adapter accepts and returns typed JSON. A future JSON-LD adapter can map Realms identifiers and relations to external vocabularies without changing stored editions.
 
 A FabricO11y producer can submit a captured observation with a source ID and URI, then cite its immutable evidence ID in an assertion. The service hashes the exact submitted UTF-8 content. The example in the [API guide](../backend/README.md) exercises this path with a fixture. An automated FabricO11y connector remains future work.
+
+## Split-Custody Visibility Lattice and Physical Air-Gap
+
+Realms enforces confidentiality non-interference across `Visibility::{Private, Public}` (`Private` is the default; `Public` is explicitly promoted):
+
+- **Lattice Law.** `Private` assertions and editions may cite `Private ∪ Public` records. Any `Public` assertion or edition referencing a `Private` entity, assertion, or evidence is inadmissible (`.invalid`), proved mechanically in [verification/Realms.lean](../verification/Realms.lean) and [verification/publication.smt2](../verification/publication.smt2) and enforced transactionally by SQLite triggers in `migrations/004.sql`.
+- **Sovereign Exposure (`--exposure sovereign`).** Binds strictly to loopback (`127.0.0.1` / `::1`) or a bearer-authenticated private mesh (`100.64.0.0/10` / `fc00::/7` with a `0400`/`0600` bearer token file). Opens both `private.sqlite3` (`0600`) and `public.sqlite3` inside a `0700` vault directory (default `~/.local/share/moiric/realms/`), returning unified `Private ∪ Public` queries tagged with `"visibility": "private" | "public"` and UI badges (`PRIVATE · VAULT` vs `PUBLIC`).
+- **Public Internet Exposure (`--exposure public-internet`).** Never opens `private.sqlite3` (verified by inspecting `/proc/self/fd` on Linux for `0` FDs pointing to `private.sqlite3`). Opens `public.sqlite3` strictly with `SQLITE_OPEN_READONLY`, disables all `POST`/`PUT`/`DELETE`/`/transfer`/`/actions/*` mutation endpoints (`404`/`405` fail-closed), and serves only `Public` Monographs and Atlas graphs.
+- **Promotion Scrubber (`realms promote`).** Verifies transitive closure and scrubs secrets, local filesystem paths, and private repository references before promoting an edition into `public.sqlite3` in either `full` mode (clean subgraph) or `commitment-only` mode (public claim + `SHA-256` receipt commitment without private weights or kernels).
+
+## The Moiric Loom Ontology and Vault Replication (`Hephaestus`)
+
+Within **The Moiric Loom**, Realms serves as the versioned epistemic ledger alongside Signet (binary contracts), Anvil (pure-Rust kernels), Imprint (distillation), Acumen (inference runtime), HexCore (operator surfaces), FabricO11y (metering), Nomos (host governance), and **Hephaestus** (*The Vault & Foundry*, `MoiricDev/Hephaestus`).
+
+- **Live WAL Replication.** Replicate `~/.local/share/moiric/realms/private.sqlite3` continuously via `MoiricDev/Hephaestus` Litestream `"LTX1"` SQLite WAL replication and FastCDC+BLAKE3 CAS (`GRNB0002`) with BLAKE3 MMR decision logs.
+- **Deterministic Git Vault Snapshots.** Export scrubbed deterministic JSONL + SHA-256 replay manifests to the private `MoiricDev/moiric-canon-vault` repository (`isPrivate == true`, zero raw API keys or bearer tokens). Public `MoiricDev/Realms` commits must carry zero private experiment bytes.
