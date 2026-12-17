@@ -48,6 +48,7 @@ fn publication(id: &str, head: Option<&str>, assertions: &[&str]) -> Publish {
         expected_head: head.map(str::to_string),
         narrative: format!("narrative {id}"),
         assertions: assertions.iter().map(|s| (*s).to_string()).collect(),
+        visibility: Visibility::Private,
     }
 }
 fn legacy_database(path: &std::path::Path) {
@@ -376,6 +377,7 @@ fn evidence_pages_preserve_selection_and_citation_order_with_byte_bound() {
                 source_id: "source".into(),
                 source_uri: None,
                 content: "x".repeat(size),
+                visibility: Visibility::Private,
             })
             .await
             .unwrap();
@@ -388,6 +390,8 @@ fn evidence_pages_preserve_selection_and_citation_order_with_byte_bound() {
                 value: Value::Text("claim".into()),
                 author: "author".into(),
                 evidence: refs.into_iter().map(str::to_string).collect(),
+                visibility: Visibility::Private,
+                epistemic_kind: None,
             })
             .await
             .unwrap();

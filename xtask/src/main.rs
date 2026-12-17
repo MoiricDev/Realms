@@ -85,7 +85,8 @@ fn prove() -> Result {
         .collect();
     if statuses
         != [
-            "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "unsat", "sat",
+            "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "unsat", "sat", "unsat", "unsat",
+            "sat", "sat",
         ]
     {
         return Err(format!("unexpected Z3 results: {statuses:?}").into());
